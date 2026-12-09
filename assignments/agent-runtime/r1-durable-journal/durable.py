@@ -33,6 +33,11 @@ class DurableRun:
         self._db = sqlite3.connect(db_path)
         # TODO R1.1: tạo bảng journal nếu chưa có. Gợi ý cột: run_id, seq (thứ tự bước),
         #            name (tên bước), result (JSON). Khoá chính (run_id, seq).
+        self._db.execute("""CREATE TABLE IF NOT EXISTS journal (
+            run_id TEXT NOT NULL, seq INTEGER NOT NULL, name TEXT NOT NULL,
+            result TEXT NOT NULL, PRIMARY KEY (run_id, seq)
+        )""")
+        self._db.commit()
         self._seq = 0  # vị trí bước tiếp theo trong lần chạy này
 
     def step(self, name: str, fn: Callable[..., Any], *args: Any, **kwargs: Any) -> Any:
@@ -46,17 +51,39 @@ class DurableRun:
         - Giá trị trả về lần đầu phải GIỐNG HỆT lúc replay (gợi ý: trả json.loads(json.dumps(...))).
         """
         # TODO R1.2
-        raise NotImplementedError("TODO R1.2: step")
+        seq = self._seq
+        row = self._db.execute(
+            "SELECT name, result FROM journal WHERE run_id = ? AND seq = ?",
+            (self.run_id, seq),
+        ).fetchone()
+        if row is not None:
+            saved_name, saved_result = row
+            if saved_name != name:
+                raise NonDeterminismError(f"Bước {seq}: {saved_name!r} khác {name!r}")
+            result = json.loads(saved_result)
+        else:
+            result_json = json.dumps(fn(*args, **kwargs))
+            self._db.execute(
+                "INSERT INTO journal (run_id, seq, name, result) VALUES (?, ?, ?, ?)",
+                (self.run_id, seq, name, result_json),
+            )
+            self._db.commit()
+            # Lần đầu và replay phải có cùng kiểu sau khi qua JSON.
+            result = json.loads(result_json)
+        self._seq += 1
+        return result
 
     def now(self) -> float:
         """Thời điểm hiện tại, nhưng đi qua journal để replay ra cùng một giá trị."""
         # TODO R1.3: một dòng
-        raise NotImplementedError("TODO R1.3: now")
+        return self.step("now", time.time)
 
     def history(self) -> list[tuple[int, str]]:
         """Danh sách (seq, name) đã ghi của run này, theo thứ tự seq."""
         # TODO R1.4
-        raise NotImplementedError("TODO R1.4: history")
+        return self._db.execute(
+            "SELECT seq, name FROM journal WHERE run_id = ? ORDER BY seq", (self.run_id,)
+        ).fetchall()
 
     def close(self) -> None:
         self._db.close()
